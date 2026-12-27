@@ -78,6 +78,21 @@ After     EFI | MSR | Windows C: | OMASTAGE | boot | Linux    | Recovery
    leaves the machine in Windows. If copying is interrupted, do not boot partial
    media. Keep Windows Boot Manager as the default.
 
+### If setup stopped before formatting
+
+Do not shrink Windows again. A new partition can report 8 GiB while the
+unformatted volume on it reports zero bytes. The reservation check verifies
+the physical size, unique volume path, reverse mapping and unmounted state.
+It refuses an existing filesystem, a drive letter or ambiguous ownership.
+
+The separate `Resume-Stage.ps1` is for a verified interruption immediately
+after this wizard created the new partition. It requires independent evidence
+of the original Windows size, the exact newly created partition, its identity
+hash and the verified extracted media. It checks only by default. Review
+mode requires local confirmation before formatting the identified 8 GiB
+partition and copying the installer. There is no resize or partition creation
+in the resume path. Never use this on an unfamiliar or damaged volume.
+
 ## 4. Try first
 
 1. Back up and verify Windows recovery access. Temporarily turn Secure Boot off

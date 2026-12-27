@@ -117,37 +117,119 @@ function New-StageReservation {
         $basic = '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
         $new = @(New-Partition -InputObject $after.Disk -Offset ($after.Windows.Offset + $size) -Size 8GB -GptType $basic)
         if ($new.Count -ne 1) { throw 'No unique new partition.' }
-        $guid = ([guid]$new[0].Guid).ToString('D')
+        return Complete-StageReservation $num $delta $id $new[0]
+    } catch {
+        throw "$step stopped. $($_.Exception.Message) Review Disk Management before continuing. No automatic rollback or retry."
+    }
+}
+
+# A resume always requires an independent record of the pre-shrink size
+# and the exact identities seen at the interrupted reservation. Never find
+# a candidate by scanning for an arbitrary unformatted volume.
+function Get-InterruptedStagePlan {
+    param(
+        [Parameter(Mandatory)][uint32]$DiskNumber,
+        [Parameter(Mandatory)][uint32]$PartitionNumber,
+        [Parameter(Mandatory)][int64]$OriginalWindowsBytes,
+        [Parameter(Mandatory)][ValidatePattern('^[a-fA-F0-9]{64}$')][string]$IdentityHash
+    )
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $c = @(Get-Partition -DriveLetter C)
+    $parts = @(Get-Partition -DiskNumber $DiskNumber)
+    $candidate = @($parts | Where-Object { $_.PartitionNumber -eq $PartitionNumber })
+    if ($c.Count -ne 1 -or $c[0].DiskNumber -ne $DiskNumber -or $candidate.Count -ne 1 -or
+        $OriginalWindowsBytes -le $c[0].Size -or $candidate[0].Offset -ne ($c[0].Offset + $c[0].Size) -or
+        @(Get-Volume | Where-Object { $_.FileSystemLabel -eq 'OMASTAGE' }).Count) {
+        throw 'The original Windows layout or unused installer area cannot be verified.'
+    }
+    $delta = $OriginalWindowsBytes - [int64]$c[0].Size
+    $aligned = $delta - (($OriginalWindowsBytes + $c[0].Offset) % 1MB)
+    if ($aligned -notin @(904GB,1032GB)) { throw 'Unexpected reservation size.' }
+    $guid = ([guid]$candidate[0].Guid).ToString('D')
+    $layout = Get-ReservationLayout $DiskNumber $delta $guid
+    if ($layout.Extra.PartitionNumber -ne $PartitionNumber -or
+        $layout.Extra.UniqueId -ne $candidate[0].UniqueId -or $layout.Windows.Guid -ne $c[0].Guid -or
+        $layout.Windows.Size -ne $c[0].Size -or $layout.Windows.Offset -ne $c[0].Offset) {
+        throw 'Partition identity changed.'
+    }
+    $volume = Get-VerifiedStageRawVolume $layout.Extra
+    $key = @(([guid]$layout.Disk.Guid).ToString('D'), ([guid]$layout.Windows.Guid).ToString('D'),
+             $guid, $layout.Extra.UniqueId, $volume.UniqueId) -join '|'
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $found = [BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($key))).Replace('-','')
+    } finally { $sha.Dispose() }
+    if ($found -ne $IdentityHash) { throw 'Previously verified disk or volume not found.' }
+    [pscustomobject]@{
+        PartUUID=$guid; Layout=$layout; Delta=$delta; VolumeId=$volume.UniqueId
+        LinuxGiB=($aligned / 1GB - 8)
+    }
+}
+
+# Only for the freshly created partition or an independently identified
+# interrupted reservation. Never select a target by label or RAW status.
+function Get-VerifiedStageRawVolume($Part) {
+    $guid = ([guid]$Part.Guid).ToString('D')
+    if (!$Part.UniqueId -or [guid]$guid -eq [guid]::Empty -or $Part.Size -ne 8GB -or
+        $Part.GptType -ne '{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}' -or
+        $Part.IsBoot -or $Part.IsSystem -or $Part.IsHidden -or $Part.IsOffline -or
+        $Part.IsReadOnly -or $Part.IsShadowCopy -or $Part.NoDefaultDriveLetter -or
+        $Part.OperationalStatus -ne 'Online') { throw 'Invalid staging partition.' }
+    # Windows can take a moment to enumerate a new volume. Retry only
+    # the read-only lookup. An ambiguous or unexpected identity stops.
+    for ($attempt = 0; $attempt -lt 6; $attempt++) {
+        $raw = @(Get-Volume -Partition $Part)
+        if ($raw.Count -ne 0) { break }
+        if ($attempt -lt 5) { Start-Sleep -Milliseconds 400 }
+    }
+    if ($raw.Count -ne 1 -or !$raw[0].UniqueId -or $raw[0].FileSystemLabel -or
+        $raw[0].FileSystemType -notin @('RAW','Unknown') -or $raw[0].FileSystem -notin @('RAW','',$null) -or
+        $raw[0].DriveType -ne 'Fixed' -or $null -eq $raw[0].Size -or $raw[0].Size -notin @(0,8GB) -or
+        [int][char]$raw[0].DriveLetter -ne 0 -or [int][char]$Part.DriveLetter -ne 0) {
+        throw 'New volume lacks a unique, unmounted RAW identity.'
+    }
+    $mapped = @(Get-Partition -Volume $raw[0])
+    if ($mapped.Count -ne 1 -or $mapped[0].UniqueId -ne $Part.UniqueId -or
+        [guid]$mapped[0].Guid -ne [guid]$guid -or $mapped[0].DiskNumber -ne $Part.DiskNumber -or
+        $mapped[0].PartitionNumber -ne $Part.PartitionNumber -or $mapped[0].Size -ne $Part.Size -or
+        $mapped[0].Offset -ne $Part.Offset) {
+        throw 'Volume mapping changed.'
+    }
+    # MSFT_Volume can report zero capacity until a filesystem exists.
+    # Only the physical partition supplies geometry. Prove a one-to-one
+    # volume GUID path, with no mounted directories or drive letters.
+    if ($raw[0].HealthStatus -ne 'Healthy' -or !$raw[0].Path -or
+        $raw[0].UniqueId -cne $raw[0].Path -or @($Part.AccessPaths).Count -ne 1 -or
+        $Part.AccessPaths -notcontains $raw[0].Path -or
+        ($raw[0].Size -eq 0 -and ($raw[0].SizeRemaining -ne 0 -or
+            $raw[0].FileSystemType -ne 'Unknown' -or $raw[0].FileSystem))) {
+        throw 'Cannot verify the new volume path or unformatted state.'
+    }
+    return $raw[0]
+}
+
+function Complete-StageReservation($num, $delta, $id, $NewPart, $ExpectedVolume = $null) {
+    Set-StrictMode -Version Latest
+    $ErrorActionPreference = 'Stop'
+    $step = 'Confirming the new staging partition'
+    try {
+        $guid = ([guid]$NewPart.Guid).ToString('D')
         $step = 'Verifying the new partition before formatting'
         $created = Get-ReservationLayout $num $delta $guid
-        if ($created.Identity -cne $id -or $created.Extra.UniqueId -ne $new[0].UniqueId -or
-            !$created.Extra.UniqueId -or $created.Extra.PartitionNumber -ne $new[0].PartitionNumber) {
+        if ($created.Identity -cne $id -or $created.Extra.UniqueId -ne $NewPart.UniqueId -or
+            !$created.Extra.UniqueId -or $created.Extra.PartitionNumber -ne $NewPart.PartitionNumber) {
             throw 'The new partition cannot be identified.'
         }
-        # Windows can take a moment to enumerate a new volume. Retry only
-        # the read-only lookup. An ambiguous or unexpected identity stops.
-        for ($attempt = 0; $attempt -lt 6; $attempt++) {
-            $raw = @(Get-Volume -Partition $created.Extra)
-            if ($raw.Count -ne 0 -and ($raw.Count -ne 1 -or $raw[0].Size -ne 0 -or
-                $raw[0].FileSystemLabel -or $raw[0].FileSystemType -notin @('RAW','Unknown'))) { break }
-            if ($attempt -lt 5) { Start-Sleep -Milliseconds 400 }
-        }
-        if ($raw.Count -ne 1 -or !$raw[0].UniqueId -or $raw[0].FileSystemLabel -or
-            $raw[0].FileSystemType -notin @('RAW','Unknown') -or $raw[0].FileSystem -notin @('RAW','',$null) -or
-            $raw[0].DriveType -ne 'Fixed' -or $raw[0].Size -ne 8GB -or
-            [int][char]$raw[0].DriveLetter -ne 0 -or [int][char]$created.Extra.DriveLetter -ne 0) {
-            throw 'New volume lacks a unique, unmounted RAW identity.'
-        }
-        $mapped = @(Get-Partition -Volume $raw[0])
-        if ($mapped.Count -ne 1 -or $mapped[0].UniqueId -ne $created.Extra.UniqueId -or
-            [guid]$mapped[0].Guid -ne [guid]$guid -or $mapped[0].DiskNumber -ne $num) {
-            throw 'Volume mapping changed.'
+        $raw = Get-VerifiedStageRawVolume $created.Extra
+        if ($ExpectedVolume -and $raw.UniqueId -cne $ExpectedVolume) {
+            throw 'The new volume identity changed.'
         }
         $fresh = Get-ReservationLayout $num $delta $guid
         if ($fresh.Identity -cne $id -or $fresh.Extra.UniqueId -ne $created.Extra.UniqueId -or
             [int][char]$fresh.Extra.DriveLetter -ne 0) { throw 'Layout changed during the volume check.' }
         $step = 'Formatting only the new partition'
-        $null = Format-Volume -InputObject $raw[0] -FileSystem FAT32 -NewFileSystemLabel OMASTAGE -Confirm:$false
+        $null = Format-Volume -InputObject $raw -FileSystem FAT32 -NewFileSystemLabel OMASTAGE -Confirm:$false
         $step = 'Verifying FAT32 and assigning a drive letter'
         $formatted = Get-ReservationLayout $num $delta $guid
         $fat = @(Get-Volume -Partition $formatted.Extra)
@@ -162,7 +244,7 @@ function New-StageReservation {
         $final = Get-ReservationInspection
         if (!$final.Ready -or $final.DiskNumber -ne $num -or $final.PartUUID -ne $guid -or
             (Get-ReservationLayout $num $delta $guid).Identity -cne $id) {
-            throw 'Final checks failed. Do not repeat the shrink.'
+            throw "Final checks failed. Do not repeat the shrink. $($final.Message)"
         }
         return $final
     } catch {
