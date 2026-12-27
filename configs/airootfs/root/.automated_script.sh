@@ -102,12 +102,14 @@ if [[ -n ${OMARCHY_KMSCON_SHELL:-} && -n ${OMARCHY_KMSCON_ENDED:-} ]]; then
   trap 'printf "%s\n" "$?" >"$OMARCHY_KMSCON_ENDED"' EXIT
   trap 'trap - EXIT HUP TERM; kill -HUP $$' HUP TERM
 fi
-if [[ -f /usr/share/omarchy-iso/oem-install ]]; then
+# A staged boot must enter the human wizard, even with a cidata drive attached.
+staged_id=$(python3 /usr/share/omarchy-iso/orchestrator/staged.py mode) || exit 1
+if [[ -z $staged_id && -f /usr/share/omarchy-iso/oem-install ]]; then
   signal_greeter_ready
   export OMARCHY_UI_INTERACTIVE=no
   set_tokyo_night_colors
   ./configurator --oem
-elif [[ ${OMARCHY_KMSCON:-} != 1 || -n ${OMARCHY_KMSCON_SHELL:-} ]] && /usr/local/bin/omarchy-cidata-load; then
+elif [[ -z $staged_id && ( ${OMARCHY_KMSCON:-} != 1 || -n ${OMARCHY_KMSCON_SHELL:-} ) ]] && /usr/local/bin/omarchy-cidata-load; then
   signal_greeter_ready
   # Looked for by the tty1 run and by a rerun from the shell an abort left,
   # where a cidata drive may have been plugged in since. Not by the run kmscon

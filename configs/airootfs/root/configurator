@@ -510,7 +510,7 @@ language_form() {
       clear_logo
       echo
       say "$(t keyboard.intro)"
-      say --foreground 8 "$(t keyboard.anotherOwner)"
+      [[ -n $staged_id ]] || say --foreground 8 "$(t keyboard.anotherOwner)"
       echo
       # Keep the default first and the search empty, as on the timezone picker.
       # gum filter returns the label; map it back to its language code below.
@@ -523,7 +523,7 @@ language_form() {
       fi
 
       # shellcheck disable=SC2154 # set by setup-form.sh, which comes from Omarchy
-      if ((status == OMARCHY_FORM_SIGNAL)) && confirm_prepare_for_another_owner; then
+      if [[ -z $staged_id ]] && ((status == OMARCHY_FORM_SIGNAL)) && confirm_prepare_for_another_owner; then
         defer_provisioning=true
         return 0
       fi
@@ -1032,6 +1032,7 @@ print_dry_run_files() {
 # partition install. Offers the partition tool as the meaningful second
 # action so users have a way to actually fix the situation.
 not_enough_space() {
+  [[ -z $staged_id ]] || abort "Staged install needs 64 GiB or more unallocated after OMASTAGE."
   local available="${1:-0}"
   step "$(t space.title "$disk")"
   say --foreground 1 "$(t space.detail "$disk" "$(to_gb $available)")"
@@ -1071,6 +1072,7 @@ largest_free_region() {
 confirm_install() {
   local heading="$1" prompt="$2" notice="${3:-}" warning_heading="${4:-}" warning_detail="${5:-}" confirm_status
   local -a confirm_args=(--affirmative "$(t install.yes)" --negative "$(t common.change)")
+  [[ -z $staged_id ]] || confirm_args+=(--default=false)
 
   clear_logo
   echo
@@ -1132,7 +1134,10 @@ run_partition_decide() {
   local FREE_SPACE_INFO pt_type disk_size_b
   needs_mklabel=false
   pt_type=$(partition_table_type "$disk")
-  if [[ -z "$pt_type" ]]; then
+  if [[ -n $staged_id ]]; then
+    [[ $pt_type == gpt && -n $detected_win_esp ]] || abort "Missing Windows EFI partition or GPT."
+    FREE_SPACE_INFO="$stage_start $stage_end $((stage_end - stage_start))"
+  elif [[ -z "$pt_type" ]]; then
     disk_size_b=$(lsblk -bdno SIZE "$disk" 2>/dev/null)
     if [[ -n "$disk_size_b" && "$disk_size_b" -gt 0 ]]; then
       local _mib=$((1024 * 1024))
@@ -1222,7 +1227,7 @@ write_free_space_config() {
         "input_method": "${keyboard_input_method:-none}",
         "input_xkb_layout": "${keyboard_xkb_layout:-}",
         "language": "$language",
-        "mode": "protected",
+        "mode": "protected",${staged_config:-}
         "target_mount": "/mnt",
         "boot": {
             "esp_mount": "/boot",
@@ -1489,10 +1494,14 @@ select_installation() {
 # STEP 1: KEYBOARD (Ctrl+C here arms deferred provisioning and jumps to disk selection)
 
 defer_provisioning=false
+stage_guard="$(dirname "$DISK_PARTITIONING")/orchestrator/staged.py"
+staged_id=$(python3 "$stage_guard" mode) || exit 1
+staged_config=""
 install_target="full_disk"
 only_disk=false
 oem_install=false
 if [[ ${1:-} == "--oem" ]]; then
+  [[ -z $staged_id ]] || abort "Windows staging does not permit OEM installation."
   [[ -f /usr/share/omarchy-iso/oem-install ]] || { echo "OEM install requires an OEM ISO" >&2; exit 1; }
   oem_install=true
   defer_provisioning=true
@@ -1537,7 +1546,14 @@ if ! $defer_provisioning; then
   user_step
 fi
 
-if $defer_provisioning; then
+if [[ -n $staged_id ]]; then
+  $defer_provisioning && abort "Deferred provisioning is disabled for Windows staging."
+  stage_region=$(python3 "$stage_guard" disk) || abort "Staged disk checks failed. Windows has not been changed."
+  read -r disk stage_start stage_end <<<"$stage_region"
+  run_partition_decide || abort
+  install_target="free_space"
+  staged_config=" \"staged_partuuid\": \"$staged_id\","
+elif $defer_provisioning; then
   # Deferred provisioning: no user setup, and the keyboard is deferred to the machine's first
   # boot. A defined default keymap so it boots before then; the owner picks
   # their real layout in the OOBE, which re-keys the console and rebuilds

@@ -59,6 +59,7 @@ from dataclasses import replace
 from pathlib import Path
 
 from . import archinstall_adapter as arch
+from . import staged
 from .command import capture, capture_identifier, require_text
 from .context import InstallContext, hw_platform, iso_kernel
 from .free_space import (
@@ -354,6 +355,7 @@ def prepare_install_target(ctx: InstallContext) -> None:
     image, its checksum, a layout the image can land on and its encryption
     are all checked here, where failing costs nothing. The disk is released
     last."""
+    staged.check_mode(ctx)
     if free_space_plan(ctx) is not None:
         verify_install_medium(ctx)
         validate_free_space_plan(ctx)
@@ -708,6 +710,8 @@ def arch_install_system(ctx: InstallContext) -> None:
     config = handler.config
     pre_mounted = arch.is_pre_mount(config)
 
+    if staged.check_mode(ctx) and not pre_mounted:
+        raise RuntimeError("Staged install requires a protected disk configuration")
     if free_space_plan(ctx) is not None:
         info("› partitioning + formatting + encrypting (free space)")
         with _time_step("STEP.perform_filesystem_operations"), time_substep(ctx, "Partition and format"):

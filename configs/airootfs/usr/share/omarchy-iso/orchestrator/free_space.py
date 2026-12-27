@@ -19,7 +19,7 @@ import stat
 import subprocess
 import time
 
-from . import disk_udev
+from . import disk_udev, staged
 from .command import capture
 from .luks_calibration import format_and_open_luks
 from .ui import info
@@ -191,6 +191,7 @@ def validate_free_space_plan(ctx) -> Path:
         raise RuntimeError(f"free_space_plan targets the boot medium disk: {resolved}")
 
     needs_mklabel = _require_strict_bool(plan, "needs_mklabel")
+    staged.check_plan(ctx, plan)
     efi_start = _require_strict_int(plan, "efi_start_b")
     efi_end = _require_strict_int(plan, "efi_end_b")
     root_start = _require_strict_int(plan, "root_start_b")
@@ -378,7 +379,11 @@ def execute_free_space_plan(ctx) -> None:
     esp_mount = _boot_intent(ctx)["esp_mount"]
 
     created_state: dict[str, object] = {"disk": disk, "parts": []}
-    ctx.state["free_space_created_parts"] = created_state
+    # Staged boots must not automatically remove a partition whose identity
+    # has not yet been proved. Never roll back by number after a failed probe.
+    staged_boot = hasattr(ctx, "_staged_gpt")
+    if not staged_boot:
+        ctx.state["free_space_created_parts"] = created_state
     created_parts: list[int] = created_state["parts"]  # type: ignore[assignment]
 
     with _time_step("FS.free_space_partition"):
@@ -400,6 +405,9 @@ def execute_free_space_plan(ctx) -> None:
         settle_disk_devices(disk)
         wait_for_device(efi_dev)
         wait_for_device(root_dev)
+        if staged_boot:
+            staged.check_created(ctx, efi_dev, root_dev)
+            ctx.state["free_space_created_parts"] = created_state
 
     with _time_step("FS.free_space_wipefs"):
         _run_disk_cmd(["wipefs", "-af", efi_dev], f"clearing stale signatures on {efi_dev}")

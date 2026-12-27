@@ -1,0 +1,61 @@
+#!/usr/bin/ash
+# Loaded only in the supplemental early userspace archive, never on ordinary ISO boots.
+# The default copytoram option only moves airootfs, not the separate root image or Try layers.
+stage_stop() {
+    echo "Omarchy staged boot stopped: $1" >/dev/console
+    echo "No installation started. Restart into Windows." >/dev/console
+    # Do not return to the regular installer if anything fails.
+    while :; do sleep 60; done
+}
+
+run_hook() {
+    local id device medium ram
+    id="$(getarg omarchy_stage)"
+    printf '%s\n' "$id" | grep -Eq '^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$' ||
+        stage_stop "invalid partition ID"
+    [ "$id" = "$(cat /stage/partuuid)" ] || stage_stop "partition ID mismatch"
+    [ "$(uname -m)" = x86_64 ] && [ -d /sys/firmware/efi ] || stage_stop "requires x86-64 UEFI"
+    [ "$(getarg copytoram)" = n ] && [ -z "$archisosearchfilename" ] &&
+        [ "$archisodevice" = "PARTUUID=$id" ] || stage_stop "unexpected boot options"
+    awk '/^MemAvailable:/ { ok = ($2 >= 12582912) } END { exit !ok }' /proc/meminfo ||
+        stage_stop "need at least 12 GiB of available RAM"
+    medium=/run/omarchy-stage-source
+    ram=/run/archiso/bootmnt
+    mkdir -p "$medium" "$ram" || stage_stop "cannot create mount points"
+    device="$(resolve_device "PARTUUID=$id")" && [ -b "$device" ] || stage_stop "partition unavailable"
+    mount -t vfat -o ro,nodev,nosuid,noexec "$device" "$medium" || stage_stop "cannot read stage"
+    mount -t tmpfs -o size=7G,nodev,nosuid tmpfs "$ram" || stage_stop "cannot reserve RAM"
+    echo "Loading Omarchy into RAM. Please wait..." >/dev/console
+    mkdir -p "$ram/arch/x86_64" || stage_stop "cannot create temporary directory"
+    while read -r hash file; do
+        case "$file" in
+            arch/x86_64/*) cp "$medium/$file" "$ram/$file" || stage_stop "copy failed: $file" ;;
+            *) stage_stop "unknown file in RAM manifest" ;;
+        esac
+    done </stage/media.sha256
+    umount "$medium" || stage_stop "cannot release the staging partition"
+    echo "Verifying Omarchy files..." >/dev/console
+    (cd "$ram" && sha256sum -c /stage/media.sha256) || stage_stop "RAM verification failed"
+    mount -o remount,ro,nodev,nosuid "$ram" || stage_stop "cannot lock the RAM image"
+    printf '%s\n' "$id" >/run/omarchy-staged || stage_stop "cannot mark staged boot"
+}
+
+run_latehook() {
+    local file
+    [ -s /run/omarchy-staged ] && mountpoint -q /sysroot || stage_stop "live root unavailable"
+    # archiso and omarchy_try have finished building their in-memory overlay.
+    # Never install an override into the future Linux filesystem.
+    for file in root/configurator root/.automated_script.sh \
+        usr/share/omarchy-iso/orchestrator/phases_impl.py \
+        usr/share/omarchy-iso/orchestrator/free_space.py \
+        usr/share/omarchy-iso/orchestrator/staged.py; do
+        cp "/stage/live/$file" "/sysroot/$file" || stage_stop "cannot load $file"
+    done
+    chmod 755 /sysroot/root/configurator /sysroot/root/.automated_script.sh ||
+        stage_stop "cannot prepare wizard"
+    (cd /sysroot && sha256sum -c /stage/guards.sha256) || stage_stop "wizard verification failed"
+    # mkinitcpio must not start the stock wizard if the overlay was only partly loaded.
+    printf '%s\n' '#!/bin/sh' 'exec /sbin/init "$@"' >/sysroot/omarchy-stage-init &&
+        chmod 755 /sysroot/omarchy-stage-init || stage_stop "cannot enable staged startup"
+    echo "Omarchy stage ready. Only free-space installation is available." >/dev/console
+}

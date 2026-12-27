@@ -1,5 +1,13 @@
 # Omarchy ISO
 
+> **Experimental Windows dual boot without a USB stick**
+>
+> This branch adds an optional RAM-backed boot path for the exact **4.6.3 x86** release.
+> [Read the Windows guide](windows/README.md) first. The read-only check is separate
+> from preparing partitions. Real Windows resizing and a complete installation on
+> physical hardware have not been validated. The standard USB instructions below
+> remain the supported route.
+
 [![Nightly ISO Build](https://github.com/omacom/omarchy-iso/actions/workflows/nightly-build.yml/badge.svg?branch=quattro)](https://github.com/omacom/omarchy-iso/actions/workflows/nightly-build.yml?query=branch%3Aquattro)
 
 The Omarchy ISO is the supported way to install Omarchy on x86_64 and non-Apple aarch64 machines (Apple Silicon Macs install from macOS instead). It boots into the Omarchy Configurator to install a pre-built Arch Linux + Omarchy system, or — on x86_64 — lets you **Just try** Omarchy live without touching any drive.
