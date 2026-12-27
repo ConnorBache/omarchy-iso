@@ -29,7 +29,7 @@ function Get-Partition($DiskNumber,$DriveLetter) {
     if ($present) { $fat }
     if ($extra) { $extra }
 }
-function Get-PartitionSupportedSize($DriveLetter) { [pscustomobject]@{SizeMin=$minimum} }
+function Get-PartitionSupportedSize($DriveLetter) { [pscustomobject]@{SizeMin=$minimum;SizeMax=$maximum} }
 function Get-Volume($DriveLetter,$FilePath,$Partition) {
     if ($DriveLetter -eq 'C') { return [pscustomobject]@{SizeRemaining=1500GB} }
     if ($FilePath -and $redirect) { return [pscustomobject]@{UniqueId='another'} }
@@ -60,6 +60,7 @@ $redirect=$false
 $present=$true
 $duplicate=$false
 $minimum=200GB
+$maximum=1700GB
 $extra=$null
 $physical=[pscustomobject]@{
     Number=0;PartitionStyle='GPT';HealthStatus='Healthy';BusType='NVMe';Size=(2809GB + 1MB)
@@ -142,6 +143,17 @@ $present=$false
 $physical.Size=1702GB
 $physical.LargestFreeExtent=5MB
 if ((Assert-Inspection 'before prep').SuggestedShrinkMiB -ne 1056768) { throw 'Missing shrink estimate' }
+$minimum=$c.Size-912GB
+if ((Assert-Inspection 'smaller preset').SuggestedShrinkMiB -ne 925696) { throw 'Missing 904 GiB preset' }
+$minimum=$c.Size-904GB
+$c.Size+=512KB
+$minimum+=512KB
+if ((Assert-Inspection 'alignment exceeds cap').SuggestedShrinkMiB) { throw 'Alignment allowance missing' }
+$minimum-=512KB
+if ((Assert-Inspection 'aligned at cap').SuggestedShrinkMiB -ne 925696) { throw 'Wrong aligned estimate' }
+$maximum=$minimum-1MB
+if ((Assert-Inspection 'inconsistent limits').SuggestedShrinkMiB) { throw 'Maximum size ignored' }
+$maximum=1700GB
 $minimum=1400GB
 if ((Assert-Inspection 'before prep limited').SuggestedShrinkMiB) { throw 'Unsafe shrink estimate' }
 Write-Output 'Windows readiness checks passed using synthetic fixtures.'

@@ -40,10 +40,15 @@ Prepared  EFI | MSR | Windows C: | OMASTAGE | unallocated     | Recovery
 After     EFI | MSR | Windows C: | OMASTAGE | boot | Linux    | Recovery
 ```
 
-- Automatic reservation shrinks C: by 1,032 GiB plus less than 1 MiB for
-  alignment. It creates an **8 GiB FAT32** volume named **OMASTAGE**, leaving
-  approximately **1 TiB unallocated** for Omarchy, including its boot partition.
-  Windows must report that it can shrink that far with at least 64 GiB spare.
+- The wizard proposes the first supported reservation in this table. Both
+  allow less than 1 MiB extra for alignment and require 64 GiB free on Windows
+  after shrinking. If the proposal changes after review, setup stops.
+
+  | Shrink C: by | FAT32 installer volume | Unallocated for Omarchy including boot |
+  | --- | --- | --- |
+  | 1,032 GiB | 8 GiB | 1,024 GiB |
+  | 904 GiB | 8 GiB | 896 GiB |
+
 - If you already prepared the layout, the helper can use an **empty** 8 to 16 GiB
   FAT32 basic data partition named **OMASTAGE** with a drive letter immediately
   after Windows. It requires exactly one large gap, directly after OMASTAGE.
@@ -58,7 +63,9 @@ After     EFI | MSR | Windows C: | OMASTAGE | boot | Linux    | Recovery
 1. Connect power. Save work, finish pending Windows updates and remove
    external drives. Open **Prepare.cmd** on the destination. Read the displayed
    PC name, disk model, capacity and planned layout. Decline if anything differs.
-2. Select **Yes** to download [the official 4.6.3 x86 ISO](https://iso.omarchy.org/omarchy-4.6.3-x86.iso),
+2. If `omarchy-4.6.3-x86.iso` is beside the extracted repository folder on C:,
+   the wizard uses that copy and checks its hash. Otherwise select **Yes**
+   to download [the official 4.6.3 x86 ISO](https://iso.omarchy.org/omarchy-4.6.3-x86.iso),
    or **No** to choose an existing local ISO. The wizard needs 18 GiB of free
    temporary space on Windows. Keep the window open. The ISO and extracted files
    are checked against pinned SHA-256 values before the partition prompt.

@@ -5,18 +5,18 @@ $ErrorActionPreference = 'Stop'
 $null = Get-Command ConvertTo-Json,Sort-Object,Add-Member,Join-Path
 $PSModuleAutoLoadingPreference = 'None'
 function Resize-Partition($InputObject,$Size,[switch]$Confirm) {
-    if ($InputObject.Guid -ne $c.Guid -or $Size -ne 470GB) { throw 'Wrong shrink target' }
+    if ($InputObject.Guid -ne $c.Guid -or $Size -ne (1502GB-$requested)) { throw 'Wrong shrink target' }
     $track.Writes += 'R'
     $c.Size=$Size
-    $disk.LargestFreeExtent=1032GB
+    $disk.LargestFreeExtent=$requested
     if ($case -eq 'moved') { $recovery.Offset+=1MB }
 }
 function New-Partition($InputObject,$Offset,$Size,$GptType) {
-    if ($InputObject.Guid -ne $disk.Guid -or $Offset -ne 471GB -or $Size -ne 8GB -or $GptType -ne $basic) {
+    if ($InputObject.Guid -ne $disk.Guid -or $Offset -ne (1503GB-$requested) -or $Size -ne 8GB -or $GptType -ne $basic) {
         throw 'Wrong partition parameters'
     }
     $track.Writes += 'N'
-    $disk.LargestFreeExtent=1TB
+    $disk.LargestFreeExtent=$requested-8GB
     if ($case -eq 'wrong-id') { $stage.Guid=$c.Guid }
     if ($case -eq 'wrong-offset') { $stage.Offset+=1MB }
     $stage
@@ -49,8 +49,10 @@ function Get-Partition($DiskNumber,$Volume) {
 }
 function Get-Volume($Partition) {
     if ($Partition.Guid -eq $c.Guid) { return $ntfs }
-    $raw
+    if ($case -eq 'delayed' -and $track.Probes++ -eq 0) { return }
+    $rawFixture
 }
+function Start-Sleep($Milliseconds) { if ($Milliseconds -ne 400) { throw 'Unexpected retry' } }
 function Get-PartitionSupportedSize($InputObject) {
     [pscustomobject]@{SizeMin=$min;SizeMax=1503GB}
 }
@@ -60,12 +62,15 @@ foreach ($name in @('Resize-Partition','New-Partition','Format-Volume','Add-Part
 . (Join-Path $PSScriptRoot 'Reserve-Stage.ps1')
 function Get-ReservationInspection {
     $done = $track.Writes.Contains('A')
-    $suggestion = if (!$done -and $case -ne 'encrypted') {1056768}
+    $suggestion = if (!$done -and $case -ne 'encrypted') {$requested/1MB}
     [pscustomobject]@{Ready=$done;DiskNumber=0;SuggestedShrinkMiB=$suggestion;PartUUID=$stage.Guid}
 }
 $basic='{ebd0a0a2-b9e5-4433-87c0-68b6b72699c7}'
 function Test-Reservation($case,$writes) {
-    $track=@{Writes=''}
+    $track=@{Writes='';Probes=0}
+    $requested=1032GB
+    if ($case -in @('fallback','fallback-limited','fallback-swap')) { $requested=904GB }
+    if ($case -eq 'unexpected-preset') { $requested=900GB }
     $disk=[pscustomobject]@{
         UniqueId='system';Number=0;Guid=[guid]::NewGuid();Size=1505GB;BusType='NVMe';FriendlyName='Synthetic'
         IsBoot=$true;IsSystem=$true;IsOffline=$false;IsReadOnly=$false;PartitionStyle='GPT'
@@ -84,10 +89,10 @@ function Test-Reservation($case,$writes) {
         GptType='Recovery';DriveLetter=[char]0;IsBoot=$false;IsSystem=$false
     }
     $stage=[pscustomobject]@{
-        Guid=[guid]::NewGuid();DiskNumber=0;Offset=471GB;Size=8GB;PartitionNumber=5;UniqueId='stage'
+        Guid=[guid]::NewGuid();DiskNumber=0;Offset=(1503GB-$requested);Size=8GB;PartitionNumber=5;UniqueId='stage'
         GptType=$basic;DriveLetter=[char]0;IsBoot=$false;IsSystem=$false;IsHidden=$false;IsOffline=$false;IsReadOnly=$false
     }
-    $raw=[pscustomobject]@{
+    $rawFixture=[pscustomobject]@{
         FileSystemType='Unknown';FileSystem='';FileSystemLabel='';DriveType='Fixed';Size=8GB
         DriveLetter=[char]0;UniqueId='fresh';HealthStatus='Healthy'
     }
@@ -96,7 +101,8 @@ function Test-Reservation($case,$writes) {
         HealthStatus='Healthy';SizeRemaining=1200GB
     }
     $min=300GB
-    if ($case -eq 'unaligned') {
+    if ($requested -eq 904GB) { $min=590GB }
+    if ($case -in @('unaligned','fallback','fallback-limited')) {
         $c.Size+=844288
         $recovery.Offset+=844288
     }
@@ -106,21 +112,29 @@ function Test-Reservation($case,$writes) {
         switch ($case) {
             'swapped' { $disk.Guid=[guid]::NewGuid() }
             'limited' { $min=480GB }
+            'fallback-limited' { $min=599GB }
+            'fallback-swap' { $requested=1032GB; $min=300GB }
+            'preset-swap' { $requested=904GB }
             'existing-gap' { $disk.LargestFreeExtent=128MB }
-            'signature' { $raw.FileSystem='NTFS' }
+            'signature' { $rawFixture.FileSystem='NTFS' }
+            'empty-size' { $rawFixture.Size=0 }
             'low-space' { $ntfs.SizeRemaining=1032GB }
         }
         $result=New-StageReservation -Expected $plan
         $finished=$result.Ready
     } catch {
-        if ($case -in @('success','unaligned')) { throw }
+        if ($case -in @('success','unaligned','fallback','delayed')) { throw }
     }
-    if ($track.Writes -ne $writes -or $finished -ne ($case -in @('success','unaligned'))) {
+    if ($track.Writes -ne $writes -or $finished -ne ($case -in @('success','unaligned','fallback','delayed'))) {
         throw "Unexpected result for $case. Writes $($track.Writes)"
     }
 }
 Test-Reservation 'success' 'RNFA'
 Test-Reservation 'unaligned' 'RNFA'
+Test-Reservation 'fallback' 'RNFA'
+Test-Reservation 'delayed' 'RNFA'
+Test-Reservation 'empty-size' 'RN'
+foreach ($bad in @('fallback-limited','fallback-swap','preset-swap','unexpected-preset')) { Test-Reservation $bad '' }
 foreach ($bad in @('encrypted','low-space','swapped','existing-gap','limited')) { Test-Reservation $bad '' }
 Test-Reservation 'moved' 'R'
 foreach ($bad in @('wrong-id','wrong-offset','signature','mapped-wrong')) { Test-Reservation $bad 'RN' }

@@ -95,12 +95,17 @@ function Get-StageReadiness {
             $result.Message = 'Windows has not confirmed enough space for automatic setup. Stop here. Do not remove any partitions.'
             $size = Get-PartitionSupportedSize -DriveLetter C
             $systemVolume = Get-Volume -DriveLetter C
-            $amount = 1TB + 8GB
-            if ($size.SizeMin -gt 0 -and $windows[0].Size -ge ($amount + $size.SizeMin) -and
-                $systemVolume.SizeRemaining -ge ($amount + 64GB)) {
+            $alignment = ($windows[0].Offset + $windows[0].Size) % 1MB
+            foreach ($linuxGiB in @(1024,896)) {
+                $amount = ($linuxGiB + 8) * 1GB
+                $target = [int64]$windows[0].Size - $amount - $alignment
+                if ($size.SizeMin -le 0 -or $target -lt 64GB -or $target -lt $size.SizeMin -or
+                    $target -gt $size.SizeMax -or
+                    $systemVolume.SizeRemaining -lt ($amount + $alignment + 64GB)) { continue }
                 $result.SuggestedShrinkMiB = $amount / 1MB
-                $result.Message = 'Windows reports room for an 8 GiB installer partition and about 1 TiB for Omarchy. No manual partitioning is needed.'
+                $result.Message = "Windows reports room for an 8 GiB installer partition and about $linuxGiB GiB for Omarchy. No manual partitioning is needed."
                 if ($secure) { $result.Message += ' Secure Boot is on. Review the boot instructions first.' }
+                break
             }
         }
         return

@@ -26,7 +26,7 @@ try {
     }
     . (Join-Path $PSScriptRoot 'Stage-Files.ps1')
     $expected = & (Join-Path $PSScriptRoot 'Inspect-Stage.ps1')
-    $reserve = $expected.SuggestedShrinkMiB -eq 1056768
+    $reserve = $expected.SuggestedShrinkMiB -in @(1056768,925696)
     if ($reserve) {
         . (Join-Path $PSScriptRoot 'Reserve-Stage.ps1')
         $expected = Get-StageReservationPlan -Expected $expected
@@ -43,8 +43,10 @@ try {
     if ($reserve) {
         $model = $expected.StageDiskModel
         $size = [math]::Round($expected.StageDiskBytes / 1GB)
+        $shrinkGiB = $expected.SuggestedShrinkMiB / 1024
+        $linuxGiB = $shrinkGiB - 8
         $proposal = "Disk $disk | $model | $size GiB on $env:COMPUTERNAME" + $break +
-            'Shrink Windows C: by 1032 GiB plus less than 1 MiB for alignment. Format only a new 8 GiB FAT32 installer volume and leave about 1 TiB unallocated for Omarchy.'
+            "Shrink Windows C: by $shrinkGiB GiB plus less than 1 MiB for alignment. Format only a new 8 GiB FAT32 installer volume and leave about $linuxGiB GiB unallocated for Omarchy."
     } else {
         $proposal = "Disk $disk on $env:COMPUTERNAME. Empty OMASTAGE at $($expected.Drive), about $($expected.FreeGiB) GiB unallocated immediately after it. No resizing needed."
     }
@@ -53,10 +55,18 @@ try {
     $temp = [IO.Path]::GetTempPath()
     if ([IO.Path]::GetPathRoot($temp) -ne 'C:\') { throw 'Use a local Windows temporary folder on C:.' }
     $work = Join-Path $temp ('omarchy-files-' + [guid]::NewGuid().ToString('N'))
-    $choice = [Windows.Forms.MessageBox]::Show('Download the official 6 GB image from iso.omarchy.org now?' + $break +
-        'Yes downloads it. No opens a file picker for a local copy. Cancel exits.', 'Installation media', 'YesNoCancel', 'Question')
+    $localImage = Join-Path (Split-Path -Parent (Split-Path -Parent $PSScriptRoot)) $IsoName
+    if ($localImage -match '^C:\\' -and (Test-Path -LiteralPath $localImage -PathType Leaf)) {
+        $choice = 'Local'
+    } else {
+        $choice = [string][Windows.Forms.MessageBox]::Show('Download the official 6 GB image from iso.omarchy.org now?' + $break +
+            'Yes downloads it. No opens a file picker for a local copy. Cancel exits.', 'Installation media', 'YesNoCancel', 'Question')
+    }
     if ($choice -eq 'Cancel') { return }
-    if ($choice -eq 'Yes') {
+    if ($choice -eq 'Local') {
+        $image = $localImage
+        [void](New-Item -ItemType Directory -Path $work -ErrorAction Stop)
+    } elseif ($choice -eq 'Yes') {
         $download = New-Item -ItemType Directory -Path $work -ErrorAction Stop
         $image = Join-Path $download.FullName $IsoName
         Write-Host 'Downloading Omarchy. Leave this window open...'
